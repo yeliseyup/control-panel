@@ -10,7 +10,7 @@ import com.lagradost.cloudstream3.plugins.Plugin
 class ControlPanelPlugin : Plugin() {
     override fun load(context: Context) {
         openSettings = { ctx ->
-            val providers = APIHolder.getAllProviders()
+            val providers = APIHolder.allProviders
             val aktif = providers.count { it.name.isNotEmpty() }
             Toast.makeText(
                 ctx,
