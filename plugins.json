@@ -1,0 +1,21 @@
+[
+    {
+        "fileHash": "sha256-2aab3c50c0e88ae48d1181c44e1d3f650200f1673ffdae0cc19d74f0fbd116f0",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/yeliseyup/control-panel",
+        "fileSize": 32520,
+        "status": 1,
+        "language": "tr",
+        "authors": [
+            "Yeliseyup"
+        ],
+        "tvTypes": [
+            "Others"
+        ],
+        "version": 12,
+        "internalName": "ControlPanel",
+        "description": "Yeliseyup Kontrol Paneli - Tum eklentileri tek ekranda yonet",
+        "url": "https://raw.githubusercontent.com/yeliseyup/control-panel/builds/ControlPanel.cs3",
+        "name": "ControlPanel"
+    }
+]
