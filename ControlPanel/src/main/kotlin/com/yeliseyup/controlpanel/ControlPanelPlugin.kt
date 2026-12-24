@@ -38,6 +38,8 @@ class ControlPanelPlugin : Plugin() {
     private val KEY_FAV_CATS = "favorite_categories"
     private val KEY_PINNED = "pinned_providers"
     private val KEY_TEST_RESULTS = "test_results_cache"
+    private val KEY_DOMAIN_CANDIDATES = "domain_candidates_cache"
+    private val DOMAIN_CHANGES_URL = "https://raw.githubusercontent.com/yeliseyup/yeliseyup/builds/.github/data/domain-changes.json"
     private val HEALTH_URL = "https://raw.githubusercontent.com/yeliseyup/yeliseyup/builds/health_report.json"
 
     override fun load(context: Context) {
@@ -76,6 +78,26 @@ class ControlPanelPlugin : Plugin() {
         val set = prefs.getStringSet(KEY_HEALTH, null)?.toSet() ?: emptySet()
         val loaded = prefs.getBoolean(KEY_HEALTH_LOADED, false)
         return set to loaded
+    }
+
+    private fun fetchDomainCandidates(): Map<String, String> {
+        return try {
+            val json = URL(DOMAIN_CHANGES_URL).readText()
+            val obj = JSONObject(json)
+            val arr = obj.optJSONArray("changes") ?: return emptyMap()
+            val result = mutableMapOf<String, String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                val p = item.optString("plugin").takeIf { it.isNotEmpty() } ?: continue
+                val added = item.optJSONArray("added")
+                if (added != null && added.length() > 0) {
+                    result[p] = added.getString(0)
+                }
+            }
+            result
+        } catch (_: Throwable) {
+            emptyMap()
+        }
     }
 
     private fun testUrl(url: String): Int {
@@ -121,6 +143,12 @@ class ControlPanelPlugin : Plugin() {
         val pinned: MutableSet<String> = (prefs.getStringSet(KEY_PINNED, null) ?: emptySet()).toMutableSet()
         val testResults: MutableMap<String, String> = (prefs.getStringSet(KEY_TEST_RESULTS, null) ?: emptySet())
             .associate { it.substringBefore("=") to it.substringAfter("=") }.toMutableMap()
+        var domainCandidates: Map<String, String> = emptyMap()
+        Thread {
+            try {
+                domainCandidates = fetchDomainCandidates()
+            } catch (_: Throwable) {}
+        }.start()
 
         // Saglik durumu: once cache'ten oku (aninda dogru renk), arkada tazele
         val (cachedBroken, hasHealth) = getCachedHealth(ctx)
@@ -364,7 +392,27 @@ class ControlPanelPlugin : Plugin() {
                             val res = if (code in 200..399) "200" else "$code"
                             testResults[name] = res
                             prefs.edit().putStringSet(KEY_TEST_RESULTS, testResults.map { "${it.key}=${it.value}" }.toSet()).apply()
-                            tv.post { adapter.notifyDataSetChanged() }
+                            tv.post {
+                                adapter.notifyDataSetChanged()
+                                if (code !in 200..399) {
+                                    val candidate = domainCandidates[name] ?: domainCandidates[name.lowercase()]
+                                    val msg = if (candidate != null) {
+                                        "Site erişilemiyor (kod: $code).\n\nBulunan aday domain: $candidate\n\nKopyalamak için Kopyala'ya bas."
+                                    } else {
+                                        "Site erişilemiyor (kod: $code).\n\nBu eklenti için aday domain bulunamadı."
+                                    }
+                                    AlertDialog.Builder(ctx)
+                                        .setTitle("Aday Domain - $name")
+                                        .setMessage(msg)
+                                        .setPositiveButton("Kopyala") { _, _ ->
+                                            val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                            cb.setPrimaryClip(android.content.ClipData.newPlainText("domain", candidate ?: u))
+                                            Toast.makeText(ctx, "Kopyalandı", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .setNegativeButton("Kapat", null)
+                                        .show()
+                                }
+                            }
                         }.start()
                     }
                 }
