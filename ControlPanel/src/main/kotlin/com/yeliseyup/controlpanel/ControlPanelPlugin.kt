@@ -13,6 +13,7 @@ import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.Switch
@@ -33,6 +34,8 @@ class ControlPanelPlugin : Plugin() {
     private val KEY_FAV = "favorite_providers"
     private val KEY_HEALTH = "health_broken_cache"
     private val KEY_HEALTH_LOADED = "health_loaded"
+    private val KEY_SEARCH_HISTORY = "search_history"
+    private val KEY_FAV_CATS = "favorite_categories"
     private val HEALTH_URL = "https://raw.githubusercontent.com/yeliseyup/yeliseyup/builds/health_report.json"
 
     override fun load(context: Context) {
@@ -95,6 +98,8 @@ class ControlPanelPlugin : Plugin() {
             else stored.filter { allNames.contains(it) }.toMutableSet()
         val favStored = prefs.getStringSet(KEY_FAV, null)?.toMutableSet() ?: mutableSetOf()
         val favorites: MutableSet<String> = favStored.filter { allNames.contains(it) }.toMutableSet()
+        val searchHistory: MutableList<String> = (prefs.getStringSet(KEY_SEARCH_HISTORY, null) ?: emptySet()).toMutableList()
+        val favCats: MutableSet<String> = (prefs.getStringSet(KEY_FAV_CATS, null) ?: emptySet()).toMutableSet()
 
         // Saglik durumu: once cache'ten oku (aninda dogru renk), arkada tazele
         val (cachedBroken, hasHealth) = getCachedHealth(ctx)
@@ -123,6 +128,7 @@ class ControlPanelPlugin : Plugin() {
         var onlyActive = false
         var sortMode = 0
         var activeCategory: TvType? = null
+        var favOnlyCategories = false
 
         fun sortNames(list: List<String>): List<String> {
             return when (sortMode) {
@@ -144,37 +150,59 @@ class ControlPanelPlugin : Plugin() {
                 val mq = q.isEmpty() || name.lowercase().contains(q)
                 val mc = activeCategory == null || (providerTypes[name]?.contains(activeCategory) == true)
                 val ma = !onlyActive || enabled.contains(name)
-                mq && mc && ma
+                val mf = !favOnlyCategories || (providerTypes[name]?.any { favCats.contains(it.name) } == true)
+                mq && mc && ma && mf
             }
             filtered = sortNames(list)
             adapter.notifyDataSetChanged()
             updateCounter()
         }
 
-        // Kategori sekmeleri
+        // Kategori sekmeleri (yatay kaydirilabilir)
+        val tabScroll = HorizontalScrollView(ctx).apply {
+            setPadding(8, 4, 8, 0)
+            isHorizontalScrollBarEnabled = false
+        }
         val tabRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(8, 4, 8, 0)
         }
         val categories = listOf(
             "Hepsi" to null, "Film" to TvType.Movie, "Dizi" to TvType.TvSeries,
-            "Anime" to TvType.Anime, "Canlı TV" to TvType.Live
+            "Anime" to TvType.Anime, "Canlı" to TvType.Live,
+            "Belgesel" to TvType.Documentary, "Asya" to TvType.AsianDrama, "Çizgi" to TvType.Cartoon
         )
-        val tabButtons = mutableListOf<Button>()
+        val tabButtons = mutableListOf<Pair<Button, TvType?>>()
+        fun refreshTabLabels() {
+            for ((b, t) in tabButtons) {
+                val base = categories.firstOrNull { it.second == t }?.first ?: ""
+                b.text = if (t != null && favCats.contains(t.name)) "$base ★" else base
+            }
+        }
         for ((label, type) in categories) {
             val btn = Button(ctx).apply {
-                text = label; textSize = 11f; setPadding(4, 2, 4, 2)
+                text = label; textSize = 11f; setPadding(12, 2, 12, 2)
                 setOnClickListener {
                     activeCategory = type
-                    for (b in tabButtons) b.alpha = 0.5f
-                    alpha = 1.0f
+                    for ((b, t) in tabButtons) b.alpha = if (t == type) 1.0f else 0.5f
                     refreshFilter()
+                }
+                setOnLongClickListener {
+                    if (type != null) {
+                        if (favCats.contains(type.name)) favCats.remove(type.name) else favCats.add(type.name)
+                        prefs.edit().putStringSet(KEY_FAV_CATS, favCats).apply()
+                        refreshTabLabels()
+                        Toast.makeText(ctx, if (favCats.contains(type.name)) "$label favori kategori" else "$label favoriden cikarildi", Toast.LENGTH_SHORT).show()
+                        refreshFilter()
+                    }
+                    true
                 }
             }
             btn.alpha = if (type == null) 1.0f else 0.5f
-            tabButtons.add(btn)
-            tabRow.addView(btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            tabButtons.add(btn to type)
+            tabRow.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
+        refreshTabLabels()
+        tabScroll.addView(tabRow)
 
         // Aksiyon butonları
         val btnRow = LinearLayout(ctx).apply {
@@ -205,8 +233,16 @@ class ControlPanelPlugin : Plugin() {
         }
         val btnExport = Button(ctx).apply { text = "Export"; textSize = 11f }
         val btnImport = Button(ctx).apply { text = "Import"; textSize = 11f }
+        val btnFavCat = Button(ctx).apply { text = "Fav. Kat."; textSize = 11f }
+        btnFavCat.setOnClickListener {
+            favOnlyCategories = !favOnlyCategories
+            btnFavCat.alpha = if (favOnlyCategories) 1.0f else 0.5f
+            refreshFilter()
+        }
+        btnFavCat.alpha = 0.5f
         optRow.addView(cbOnlyActive, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
         optRow.addView(btnSort, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        optRow.addView(btnFavCat, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         optRow.addView(btnExport, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         optRow.addView(btnImport, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -274,10 +310,41 @@ class ControlPanelPlugin : Plugin() {
         }
         listView.adapter = adapter
 
+        val historyRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(8, 0, 8, 0)
+        }
+        fun refreshHistoryChips() {
+            historyRow.removeAllViews()
+            if (search.text.isNullOrEmpty()) {
+                for (h in searchHistory.take(5)) {
+                    val chip = Button(ctx).apply {
+                        text = h; textSize = 10f; setPadding(8, 0, 8, 0)
+                        setOnClickListener {
+                            search.setText(h)
+                            search.setSelection(h.length)
+                        }
+                    }
+                    historyRow.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                }
+            }
+        }
+        refreshHistoryChips()
+
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) { refreshFilter() }
+            override fun afterTextChanged(s: Editable?) {
+                refreshFilter()
+                refreshHistoryChips()
+                val q = s?.toString()?.trim() ?: ""
+                if (q.length >= 2) {
+                    if (searchHistory.contains(q)) searchHistory.remove(q)
+                    searchHistory.add(0, q)
+                    while (searchHistory.size > 5) searchHistory.removeAt(searchHistory.size - 1)
+                    prefs.edit().putStringSet(KEY_SEARCH_HISTORY, searchHistory.toSet()).apply()
+                }
+            }
         })
 
         btnAll.setOnClickListener {
@@ -361,7 +428,8 @@ class ControlPanelPlugin : Plugin() {
         }
         root.addView(counter)
         root.addView(search)
-        root.addView(tabRow)
+        root.addView(historyRow)
+        root.addView(tabScroll)
         root.addView(btnRow)
         root.addView(optRow)
         root.addView(listView, LinearLayout.LayoutParams(
