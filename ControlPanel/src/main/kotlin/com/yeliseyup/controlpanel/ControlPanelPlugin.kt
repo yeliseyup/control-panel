@@ -2,26 +2,367 @@ package com.yeliseyup.controlpanel
 
 import android.app.AlertDialog
 import android.content.Context
-import android.widget.ArrayAdapter
+import android.graphics.Color
+import android.text.Editable
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.Switch
+import android.widget.TextView
 import android.widget.Toast
 import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
+import org.json.JSONObject
+import java.net.URL
 
 @CloudstreamPlugin
 class ControlPanelPlugin : Plugin() {
+
+    private val PREFS = "yeliseyup_cp_prefs"
+    private val KEY_ENABLED = "enabled_providers"
+    private val KEY_FAV = "favorite_providers"
+    private val KEY_HEALTH = "health_broken_cache"
+    private val HEALTH_URL = "https://raw.githubusercontent.com/yeliseyup/yeliseyup/builds/health_report.json"
+
     override fun load(context: Context) {
         openSettings = { ctx ->
-            val providers = APIHolder.allProviders
-            val names = providers.map { it.name }.sorted()
-            val builder = AlertDialog.Builder(ctx)
-            builder.setTitle("Yeliseyup Kontrol Paneli (${providers.size})")
-            builder.setAdapter(ArrayAdapter(ctx, android.R.layout.simple_list_item_1, names)) { _, which ->
-                val provider = providers.sortedBy { it.name }[which]
-                Toast.makeText(ctx, "${provider.name}: ${provider.mainUrl}", Toast.LENGTH_SHORT).show()
+            try {
+                showControlPanel(ctx)
+            } catch (e: Throwable) {
+                Toast.makeText(ctx, "ControlPanel hata: ${e.message}", Toast.LENGTH_LONG).show()
             }
-            builder.setPositiveButton("Kapat") { dialog, _ -> dialog.dismiss() }
-            builder.show()
         }
+    }
+
+    private fun fetchHealthBroken(ctx: Context): Set<String> {
+        return try {
+            val json = URL(HEALTH_URL).readText()
+            val obj = JSONObject(json)
+            val arr = obj.optJSONArray("broken_list") ?: return emptySet()
+            val result = mutableSetOf<String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                item.optString("internalName").takeIf { it.isNotEmpty() }?.let { result.add(it) }
+            }
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putStringSet(KEY_HEALTH, result).apply()
+            result
+        } catch (_: Throwable) {
+            emptySet()
+        }
+    }
+
+    private fun getCachedHealth(ctx: Context): Set<String> {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY_HEALTH, null)?.toSet() ?: emptySet()
+    }
+
+    private fun showControlPanel(ctx: Context) {
+        val providers = APIHolder.allProviders.sortedBy { it.name }
+        val nameToProvider = LinkedHashMap<String, Any>()
+        for (p in providers) if (!nameToProvider.containsKey(p.name)) nameToProvider[p.name] = p
+        val allNames: List<String> = nameToProvider.keys.toList()
+
+        val providerTypes = HashMap<String, List<TvType>>()
+        val providerInfo = HashMap<String, String>()
+        for (p in providers) {
+            val types = try { p.supportedTypes.toList() } catch (_: Throwable) { emptyList<TvType>() }
+            providerTypes[p.name] = types
+            providerInfo[p.name] = try {
+                "URL: ${p.mainUrl}\nDil: ${p.lang ?: "?"}\nDesteklenen: ${types.joinToString(", ") { it.name }}"
+            } catch (_: Throwable) { "Bilgi yok" }
+        }
+
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val stored = prefs.getStringSet(KEY_ENABLED, null)?.toMutableSet()
+        val enabled: MutableSet<String> = if (stored == null) allNames.toMutableSet()
+            else stored.filter { allNames.contains(it) }.toMutableSet()
+        val favStored = prefs.getStringSet(KEY_FAV, null)?.toMutableSet() ?: mutableSetOf()
+        val favorites: MutableSet<String> = favStored.filter { allNames.contains(it) }.toMutableSet()
+
+        // Saglik durumu: once cache'ten oku (aninda dogru renk), arkada tazele
+        var broken: Set<String> = getCachedHealth(ctx)
+        Thread {
+            fetchHealthBroken(ctx)
+        }.start()
+
+        val colorSecondary = TypedValue()
+        ctx.theme.resolveAttribute(android.R.attr.textColorSecondary, colorSecondary, true)
+
+        val search = EditText(ctx).apply {
+            hint = "Ara... (${allNames.size} sağlayıcı)"
+            setSingleLine(true)
+            setPadding(24, 20, 24, 20)
+        }
+
+        val counter = TextView(ctx).apply {
+            setPadding(24, 8, 24, 8)
+            setTextColor(colorSecondary.data)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        }
+
+        var filtered: List<String> = allNames
+        lateinit var adapter: BaseAdapter
+        var onlyActive = false
+        var sortMode = 0
+        var activeCategory: TvType? = null
+
+        fun sortNames(list: List<String>): List<String> {
+            return when (sortMode) {
+                1 -> list.sortedWith(compareBy({ !favorites.contains(it) }, { it.lowercase() }))
+                2 -> list.sortedWith(compareBy({ !enabled.contains(it) }, { it.lowercase() }))
+                else -> list.sortedBy { it.lowercase() }
+            }
+        }
+
+        fun updateCounter() {
+            val aktif = enabled.size
+            val pasif = allNames.size - aktif
+            counter.text = "Aktif: $aktif · Pasif: $pasif · Favori: ${favorites.size} · Gösteriliyor: ${filtered.size}"
+        }
+
+        fun refreshFilter() {
+            val q = search.text?.toString()?.trim()?.lowercase() ?: ""
+            var list = allNames.filter { name ->
+                val mq = q.isEmpty() || name.lowercase().contains(q)
+                val mc = activeCategory == null || (providerTypes[name]?.contains(activeCategory) == true)
+                val ma = !onlyActive || enabled.contains(name)
+                mq && mc && ma
+            }
+            filtered = sortNames(list)
+            adapter.notifyDataSetChanged()
+            updateCounter()
+        }
+
+        // Kategori sekmeleri
+        val tabRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(8, 4, 8, 0)
+        }
+        val categories = listOf(
+            "Hepsi" to null, "Film" to TvType.Movie, "Dizi" to TvType.TvSeries,
+            "Anime" to TvType.Anime, "Canlı TV" to TvType.Live
+        )
+        val tabButtons = mutableListOf<Button>()
+        for ((label, type) in categories) {
+            val btn = Button(ctx).apply {
+                text = label; textSize = 11f; setPadding(4, 2, 4, 2)
+                setOnClickListener {
+                    activeCategory = type
+                    for (b in tabButtons) b.alpha = 0.5f
+                    alpha = 1.0f
+                    refreshFilter()
+                }
+            }
+            btn.alpha = if (type == null) 1.0f else 0.5f
+            tabButtons.add(btn)
+            tabRow.addView(btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+
+        // Aksiyon butonları
+        val btnRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(8, 2, 8, 2)
+        }
+        val btnAll = Button(ctx).apply { text = "Tümünü Aç"; textSize = 11f }
+        val btnNone = Button(ctx).apply { text = "Tümünü Kapat"; textSize = 11f }
+        val btnClear = Button(ctx).apply { text = "Önbellek"; textSize = 11f }
+        btnRow.addView(btnAll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        btnRow.addView(btnNone, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        btnRow.addView(btnClear, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        // Alt butonlar
+        val optRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(8, 2, 8, 4)
+        }
+        val cbOnlyActive = CheckBox(ctx).apply { text = "Sadece aktif"; textSize = 11f }
+        cbOnlyActive.setOnCheckedChangeListener { _, v -> onlyActive = v; refreshFilter() }
+        val btnSort = Button(ctx).apply { text = "Sırala: A-Z"; textSize = 11f }
+        btnSort.setOnClickListener {
+            sortMode = (sortMode + 1) % 3
+            btnSort.text = when (sortMode) {
+                0 -> "Sırala: A-Z"; 1 -> "Sırala: Favori"; else -> "Sırala: Aktif"
+            }
+            refreshFilter()
+        }
+        val btnExport = Button(ctx).apply { text = "Export"; textSize = 11f }
+        val btnImport = Button(ctx).apply { text = "Import"; textSize = 11f }
+        optRow.addView(cbOnlyActive, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
+        optRow.addView(btnSort, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        optRow.addView(btnExport, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        optRow.addView(btnImport, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val listView = ListView(ctx).apply { dividerHeight = 1 }
+
+        adapter = object : BaseAdapter() {
+            override fun getCount() = filtered.size
+            override fun getItem(pos: Int) = filtered[pos]
+            override fun getItemId(pos: Int) = pos.toLong()
+
+            override fun getView(pos: Int, convertView: View?, parent: ViewGroup?): View {
+                val name = filtered[pos]
+                val row = (convertView as? LinearLayout) ?: LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(16, 8, 16, 8)
+                }
+                val tv = (row.getChildAt(0) as? TextView) ?: TextView(ctx).apply {
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                // Saglik durumu noktasi
+                val dot = if (broken.contains(name)) "🔴 " else if (broken.isNotEmpty()) "🟢 " else "⚪ "
+                tv.text = dot + (if (favorites.contains(name)) "★ " else "") + name
+                tv.setOnLongClickListener {
+                    AlertDialog.Builder(ctx)
+                        .setTitle(name)
+                        .setMessage(providerInfo[name] ?: "Bilgi yok")
+                        .setPositiveButton("Kapat", null)
+                        .show()
+                    true
+                }
+                val sw = (row.getChildAt(1) as? Switch) ?: Switch(ctx)
+                sw.setOnCheckedChangeListener(null)
+                sw.tag = name
+                sw.isChecked = enabled.contains(name)
+                sw.setOnCheckedChangeListener { _, isChecked ->
+                    val n = sw.tag as? String ?: return@setOnCheckedChangeListener
+                    if (isChecked) enabled.add(n) else enabled.remove(n)
+                    prefs.edit().putStringSet(KEY_ENABLED, enabled).apply()
+                    updateCounter()
+                }
+                val favBtn = (row.getChildAt(2) as? Button) ?: Button(ctx).apply {
+                    textSize = 14f; setPadding(8, 0, 8, 0); minWidth = 0; minimumWidth = 0
+                }
+                favBtn.text = if (favorites.contains(name)) "★" else "☆"
+                favBtn.setOnClickListener {
+                    if (favorites.contains(name)) favorites.remove(name) else favorites.add(name)
+                    prefs.edit().putStringSet(KEY_FAV, favorites).apply()
+                    refreshFilter()
+                }
+                if (row.childCount == 0) {
+                    row.addView(tv)
+                    row.addView(sw)
+                    row.addView(favBtn, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ))
+                }
+                return row
+            }
+        }
+        listView.adapter = adapter
+
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) { refreshFilter() }
+        })
+
+        btnAll.setOnClickListener {
+            AlertDialog.Builder(ctx)
+                .setTitle("Tümünü Aç")
+                .setMessage("${filtered.size} sağlayıcının tümünü açmak istediğinize emin misiniz?")
+                .setPositiveButton("Evet") { _, _ ->
+                    enabled.addAll(filtered)
+                    prefs.edit().putStringSet(KEY_ENABLED, enabled).apply()
+                    adapter.notifyDataSetChanged(); updateCounter()
+                }
+                .setNegativeButton("İptal", null)
+                .show()
+        }
+        btnNone.setOnClickListener {
+            AlertDialog.Builder(ctx)
+                .setTitle("Tümünü Kapat")
+                .setMessage("${filtered.size} sağlayıcının tümünü kapatmak istediğinize emin misiniz?")
+                .setPositiveButton("Evet") { _, _ ->
+                    for (n in filtered) enabled.remove(n)
+                    prefs.edit().putStringSet(KEY_ENABLED, enabled).apply()
+                    adapter.notifyDataSetChanged(); updateCounter()
+                }
+                .setNegativeButton("İptal", null)
+                .show()
+        }
+        btnClear.setOnClickListener {
+            var total = 0L
+            try {
+                total = ctx.cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                ctx.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+            } catch (_: Throwable) {}
+            Toast.makeText(ctx, "Önbellek temizlendi (${total / 1024} KB)", Toast.LENGTH_SHORT).show()
+        }
+
+        btnExport.setOnClickListener {
+            val json = "{\"enabled\":[${enabled.joinToString(",") { "\"$it\"" }}]," +
+                    "\"favorites\":[${favorites.joinToString(",") { "\"$it\"" }}]}"
+            AlertDialog.Builder(ctx)
+                .setTitle("Export (kopyala)")
+                .setMessage(json)
+                .setPositiveButton("Kapat", null)
+                .show()
+        }
+
+        btnImport.setOnClickListener {
+            val input = EditText(ctx).apply { hint = "JSON yapıştır" }
+            AlertDialog.Builder(ctx)
+                .setTitle("Import")
+                .setView(input)
+                .setPositiveButton("Yükle") { _, _ ->
+                    try {
+                        val txt = input.text.toString()
+                        val regexEnabled = Regex("\"enabled\"\\s*:\\s*\\[([^\\]]*)\\]")
+                        val regexFav = Regex("\"favorites\"\\s*:\\s*\\[([^\\]]*)\\]")
+                        val enMatch = regexEnabled.find(txt)
+                        if (enMatch != null) {
+                            val names = enMatch.groupValues[1].split(",").map { it.trim().trim('"') }.filter { it.isNotEmpty() }
+                            enabled.clear(); enabled.addAll(names.filter { allNames.contains(it) })
+                            prefs.edit().putStringSet(KEY_ENABLED, enabled).apply()
+                        }
+                        val fvMatch = regexFav.find(txt)
+                        if (fvMatch != null) {
+                            val names = fvMatch.groupValues[1].split(",").map { it.trim().trim('"') }.filter { it.isNotEmpty() }
+                            favorites.clear(); favorites.addAll(names.filter { allNames.contains(it) })
+                            prefs.edit().putStringSet(KEY_FAV, favorites).apply()
+                        }
+                        refreshFilter()
+                        Toast.makeText(ctx, "Import tamam", Toast.LENGTH_SHORT).show()
+                    } catch (e: Throwable) {
+                        Toast.makeText(ctx, "Import hata: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+                .setNegativeButton("İptal", null)
+                .show()
+        }
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(8, 8, 8, 8)
+        }
+        root.addView(counter)
+        root.addView(search)
+        root.addView(tabRow)
+        root.addView(btnRow)
+        root.addView(optRow)
+        root.addView(listView, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+
+        updateCounter()
+
+        AlertDialog.Builder(ctx)
+            .setTitle("Yeliseyup Kontrol Paneli (${allNames.size})")
+            .setView(root)
+            .setPositiveButton("Kapat", null)
+            .show()
     }
 }
