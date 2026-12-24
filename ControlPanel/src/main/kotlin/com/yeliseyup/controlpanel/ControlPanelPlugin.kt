@@ -81,11 +81,14 @@ class ControlPanelPlugin : Plugin() {
     private fun testUrl(url: String): Int {
         return try {
             val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-            conn.requestMethod = "HEAD"
+            conn.requestMethod = "GET"
             conn.connectTimeout = 5000
             conn.readTimeout = 5000
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0")
-            conn.responseCode
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36")
+            val code = conn.responseCode
+            conn.disconnect()
+            code
         } catch (_: Throwable) {
             -1
         }
@@ -276,7 +279,17 @@ class ControlPanelPlugin : Plugin() {
         btnFavCat.alpha = 0.5f
         optRow.addView(cbOnlyActive, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
         optRow.addView(btnSort, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val btnTestClear = Button(ctx).apply {
+            text = "Temizle"; textSize = 11f
+            setOnClickListener {
+                testResults.clear()
+                prefs.edit().remove(KEY_TEST_RESULTS).apply()
+                adapter.notifyDataSetChanged()
+                Toast.makeText(ctx, "Test sonuclari temizlendi", Toast.LENGTH_SHORT).show()
+            }
+        }
         optRow.addView(btnTestAll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        optRow.addView(btnTestClear, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         optRow.addView(btnFavCat, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         optRow.addView(btnExport, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         optRow.addView(btnImport, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -309,7 +322,7 @@ class ControlPanelPlugin : Plugin() {
                 val testMark = when {
                     tr == null -> ""
                     tr == "200" -> " [✓]"
-                    else -> " [❌ $tr]"
+                    else -> " [?]"
                 }
                 val pinMark = if (pinned.contains(name)) "📌 " else ""
                 tv.text = dot + pinMark + (if (favorites.contains(name)) "★ " else "") + name + testMark
@@ -341,7 +354,7 @@ class ControlPanelPlugin : Plugin() {
                     refreshFilter()
                 }
                 val testBtn = (row.getChildAt(3) as? Button) ?: Button(ctx).apply {
-                    text = "T"; textSize = 11f; setPadding(4, 0, 4, 0); minWidth = 0; minimumWidth = 0
+                    text = "⚡"; textSize = 12f; setPadding(4, 0, 4, 0); minWidth = 0; minimumWidth = 0
                 }
                 testBtn.setOnClickListener {
                     val u = try { (nameToProvider[name] as? com.lagradost.cloudstream3.MainAPI)?.mainUrl ?: "" } catch (_: Throwable) { "" }
