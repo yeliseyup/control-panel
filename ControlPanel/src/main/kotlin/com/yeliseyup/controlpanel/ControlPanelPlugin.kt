@@ -36,6 +36,8 @@ class ControlPanelPlugin : Plugin() {
     private val KEY_HEALTH_LOADED = "health_loaded"
     private val KEY_SEARCH_HISTORY = "search_history"
     private val KEY_FAV_CATS = "favorite_categories"
+    private val KEY_PINNED = "pinned_providers"
+    private val KEY_TEST_RESULTS = "test_results_cache"
     private val HEALTH_URL = "https://raw.githubusercontent.com/yeliseyup/yeliseyup/builds/health_report.json"
 
     override fun load(context: Context) {
@@ -76,6 +78,19 @@ class ControlPanelPlugin : Plugin() {
         return set to loaded
     }
 
+    private fun testUrl(url: String): Int {
+        return try {
+            val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "HEAD"
+            conn.connectTimeout = 5000
+            conn.readTimeout = 5000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+            conn.responseCode
+        } catch (_: Throwable) {
+            -1
+        }
+    }
+
     private fun showControlPanel(ctx: Context) {
         val providers = APIHolder.allProviders.sortedBy { it.name }
         val nameToProvider = LinkedHashMap<String, Any>()
@@ -100,6 +115,9 @@ class ControlPanelPlugin : Plugin() {
         val favorites: MutableSet<String> = favStored.filter { allNames.contains(it) }.toMutableSet()
         val searchHistory: MutableList<String> = (prefs.getStringSet(KEY_SEARCH_HISTORY, null) ?: emptySet()).toMutableList()
         val favCats: MutableSet<String> = (prefs.getStringSet(KEY_FAV_CATS, null) ?: emptySet()).toMutableSet()
+        val pinned: MutableSet<String> = (prefs.getStringSet(KEY_PINNED, null) ?: emptySet()).toMutableSet()
+        val testResults: MutableMap<String, String> = (prefs.getStringSet(KEY_TEST_RESULTS, null) ?: emptySet())
+            .associate { it.substringBefore("=") to it.substringAfter("=") }.toMutableMap()
 
         // Saglik durumu: once cache'ten oku (aninda dogru renk), arkada tazele
         val (cachedBroken, hasHealth) = getCachedHealth(ctx)
@@ -131,10 +149,11 @@ class ControlPanelPlugin : Plugin() {
         var favOnlyCategories = false
 
         fun sortNames(list: List<String>): List<String> {
+            val pinnedFirst = list.sortedWith(compareBy({ !pinned.contains(it) }, { it.lowercase() }))
             return when (sortMode) {
-                1 -> list.sortedWith(compareBy({ !favorites.contains(it) }, { it.lowercase() }))
-                2 -> list.sortedWith(compareBy({ !enabled.contains(it) }, { it.lowercase() }))
-                else -> list.sortedBy { it.lowercase() }
+                1 -> pinnedFirst.sortedWith(compareBy({ !favorites.contains(it) }, { it.lowercase() }))
+                2 -> pinnedFirst.sortedWith(compareBy({ !enabled.contains(it) }, { it.lowercase() }))
+                else -> pinnedFirst
             }
         }
 
@@ -233,6 +252,21 @@ class ControlPanelPlugin : Plugin() {
         }
         val btnExport = Button(ctx).apply { text = "Export"; textSize = 11f }
         val btnImport = Button(ctx).apply { text = "Import"; textSize = 11f }
+        val btnTestAll = Button(ctx).apply { text = "Test Et"; textSize = 11f }
+        btnTestAll.setOnClickListener {
+            Toast.makeText(ctx, "Tümü test ediliyor...", Toast.LENGTH_SHORT).show()
+            Thread {
+                for (n in filtered) {
+                    val u = try { (nameToProvider[n] as? com.lagradost.cloudstream3.MainAPI)?.mainUrl ?: "" } catch (_: Throwable) { "" }
+                    if (u.isNotEmpty()) {
+                        val code = testUrl(u)
+                        val res = if (code in 200..399) "200" else "$code"
+                        testResults[n] = res
+                    }
+                }
+                prefs.edit().putStringSet(KEY_TEST_RESULTS, testResults.map { "${it.key}=${it.value}" }.toSet()).apply()
+            }.start()
+        }
         val btnFavCat = Button(ctx).apply { text = "Fav. Kat."; textSize = 11f }
         btnFavCat.setOnClickListener {
             favOnlyCategories = !favOnlyCategories
@@ -242,6 +276,7 @@ class ControlPanelPlugin : Plugin() {
         btnFavCat.alpha = 0.5f
         optRow.addView(cbOnlyActive, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
         optRow.addView(btnSort, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        optRow.addView(btnTestAll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         optRow.addView(btnFavCat, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         optRow.addView(btnExport, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         optRow.addView(btnImport, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -264,13 +299,20 @@ class ControlPanelPlugin : Plugin() {
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
-                // Saglik durumu noktasi
+                // Saglik durumu noktasi + pin + test sonucu
                 val dot = when {
                     !hasHealth -> "⚪ "
                     broken.contains(name) -> "🔴 "
                     else -> "🟢 "
                 }
-                tv.text = dot + (if (favorites.contains(name)) "★ " else "") + name
+                val tr = testResults[name]
+                val testMark = when {
+                    tr == null -> ""
+                    tr == "200" -> " [✓]"
+                    else -> " [❌ $tr]"
+                }
+                val pinMark = if (pinned.contains(name)) "📌 " else ""
+                tv.text = dot + pinMark + (if (favorites.contains(name)) "★ " else "") + name + testMark
                 tv.setOnLongClickListener {
                     AlertDialog.Builder(ctx)
                         .setTitle(name)
@@ -298,10 +340,34 @@ class ControlPanelPlugin : Plugin() {
                     prefs.edit().putStringSet(KEY_FAV, favorites).apply()
                     refreshFilter()
                 }
+                val testBtn = (row.getChildAt(3) as? Button) ?: Button(ctx).apply {
+                    text = "T"; textSize = 11f; setPadding(4, 0, 4, 0); minWidth = 0; minimumWidth = 0
+                }
+                testBtn.setOnClickListener {
+                    val u = try { (nameToProvider[name] as? com.lagradost.cloudstream3.MainAPI)?.mainUrl ?: "" } catch (_: Throwable) { "" }
+                    if (u.isNotEmpty()) {
+                        Thread {
+                            val code = testUrl(u)
+                            val res = if (code in 200..399) "200" else "$code"
+                            testResults[name] = res
+                            prefs.edit().putStringSet(KEY_TEST_RESULTS, testResults.map { "${it.key}=${it.value}" }.toSet()).apply()
+                            tv.post { adapter.notifyDataSetChanged() }
+                        }.start()
+                    }
+                }
+                testBtn.setOnLongClickListener {
+                    if (pinned.contains(name)) pinned.remove(name) else pinned.add(name)
+                    prefs.edit().putStringSet(KEY_PINNED, pinned).apply()
+                    refreshFilter()
+                    true
+                }
                 if (row.childCount == 0) {
                     row.addView(tv)
                     row.addView(sw)
                     row.addView(favBtn, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ))
+                    row.addView(testBtn, LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                     ))
                 }
