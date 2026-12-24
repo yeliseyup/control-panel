@@ -32,6 +32,7 @@ class ControlPanelPlugin : Plugin() {
     private val KEY_ENABLED = "enabled_providers"
     private val KEY_FAV = "favorite_providers"
     private val KEY_HEALTH = "health_broken_cache"
+    private val KEY_HEALTH_LOADED = "health_loaded"
     private val HEALTH_URL = "https://raw.githubusercontent.com/yeliseyup/yeliseyup/builds/health_report.json"
 
     override fun load(context: Context) {
@@ -55,16 +56,21 @@ class ControlPanelPlugin : Plugin() {
                 item.optString("internalName").takeIf { it.isNotEmpty() }?.let { result.add(it) }
             }
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putStringSet(KEY_HEALTH, result).apply()
+                .edit()
+                .putStringSet(KEY_HEALTH, result)
+                .putBoolean(KEY_HEALTH_LOADED, true)
+                .apply()
             result
         } catch (_: Throwable) {
             emptySet()
         }
     }
 
-    private fun getCachedHealth(ctx: Context): Set<String> {
-        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getStringSet(KEY_HEALTH, null)?.toSet() ?: emptySet()
+    private fun getCachedHealth(ctx: Context): Pair<Set<String>, Boolean> {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val set = prefs.getStringSet(KEY_HEALTH, null)?.toSet() ?: emptySet()
+        val loaded = prefs.getBoolean(KEY_HEALTH_LOADED, false)
+        return set to loaded
     }
 
     private fun showControlPanel(ctx: Context) {
@@ -91,7 +97,8 @@ class ControlPanelPlugin : Plugin() {
         val favorites: MutableSet<String> = favStored.filter { allNames.contains(it) }.toMutableSet()
 
         // Saglik durumu: once cache'ten oku (aninda dogru renk), arkada tazele
-        var broken: Set<String> = getCachedHealth(ctx)
+        val (cachedBroken, hasHealth) = getCachedHealth(ctx)
+        var broken: Set<String> = cachedBroken
         Thread {
             fetchHealthBroken(ctx)
         }.start()
@@ -222,7 +229,11 @@ class ControlPanelPlugin : Plugin() {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
                 // Saglik durumu noktasi
-                val dot = if (broken.contains(name)) "🔴 " else if (broken.isNotEmpty()) "🟢 " else "⚪ "
+                val dot = when {
+                    !hasHealth -> "⚪ "
+                    broken.contains(name) -> "🔴 "
+                    else -> "🟢 "
+                }
                 tv.text = dot + (if (favorites.contains(name)) "★ " else "") + name
                 tv.setOnLongClickListener {
                     AlertDialog.Builder(ctx)
